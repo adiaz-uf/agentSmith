@@ -61,7 +61,8 @@ def _schema_params(tool: Tool) -> list[tuple[str, str, Mapping[str, Any], bool]]
 
     params: list[tuple[str, str, Mapping[str, Any], bool]] = []
     taken: set[str] = set()
-    for prop in sorted(properties, key=lambda p: (p not in required_set, p)):
+    # sorted() is stable: required first, schema order otherwise (positional args depend on it).
+    for prop in sorted(properties, key=lambda p: p not in required_set):
         py_name = _unique(sanitize_identifier(prop), taken)
         taken.add(py_name)
         params.append((py_name, prop, properties[prop] or {}, prop in required_set))
@@ -136,12 +137,15 @@ def discover_tools(
 ) -> dict[str, Callable[..., Any]]:
     """Discover all tools from the MCP server and return callable wrappers.
 
-    Tools whose sanitized names collide get underscores appended (``a.b`` / ``a_b`` -> ``a_b_``).
+    Names that are already valid identifiers win; sanitized names that collide get
+    underscores appended (``a_b`` / ``a.b`` -> ``a_b`` / ``a_b_``), regardless of listing order.
     """
     wrappers: dict[str, Callable[..., Any]] = {}
-    for t in client.list_tools():
+    for t in sorted(client.list_tools(), key=lambda t: sanitize_identifier(t.name) != t.name):
         name = _unique(sanitize_identifier(t.name), set(wrappers))
-        wrappers[name] = create_tool_wrapper(client, t, unwrap_text=unwrap_text)
+        wrapper = create_tool_wrapper(client, t, unwrap_text=unwrap_text)
+        wrapper.__name__ = name
+        wrappers[name] = wrapper
     return wrappers
 
 
@@ -176,9 +180,10 @@ class ToolRegistry:
 
         Discovery runs first, so a failing server leaves the current tools in place.
         With ``expose_context`` the resource/prompt helpers (``read_resource``,
-        ``get_prompt``...) are injected too and win over same-named MCP tools.
-        Anything that would shadow a non-MCP namespace entry (e.g. ``final_answer``) or a
-        Python builtin is skipped with a warning.
+        ``get_prompt``...) are injected too; a helper that would shadow an existing
+        namespace entry is skipped. MCP tools are never dropped: one that would shadow a
+        namespace entry (e.g. ``final_answer``), a helper or a Python builtin is renamed
+        with a trailing ``_`` (its ``__name__`` follows, so the manual shows the real name).
         """
         new_tools = discover_tools(client, unwrap_text=self._unwrap_text)
         helpers: dict[str, Callable[..., Any]] = {}
@@ -186,14 +191,29 @@ class ToolRegistry:
             helpers = MCPContextBridge(client).namespace_functions()
         self.clear_tools()
         injected: dict[str, Callable[..., Any]] = {}
-        for name, wrapper in [*helpers.items(), *new_tools.items()]:
-            if name in self._namespace or hasattr(builtins, name):
-                logger.warning("Skipping MCP tool %r: name is reserved in the sandbox", name)
+
+        def taken(n: str) -> bool:
+            return n in self._namespace or hasattr(builtins, n)
+
+        for name, helper in helpers.items():
+            if taken(name):
+                logger.warning("Skipping helper %r: name is reserved in the sandbox", name)
                 continue
-            self._namespace[name] = wrapper
-            self._registered_tools.add(name)
-            injected[name] = wrapper
+            self._inject(name, helper, injected)
+        for name, wrapper in new_tools.items():
+            if taken(name):
+                new = name
+                while taken(new) or new in new_tools:
+                    new = f"{new}_"
+                logger.warning("MCP tool %r shadows a sandbox name; exposed as %r", name, new)
+                name = wrapper.__name__ = new
+            self._inject(name, wrapper, injected)
         return injected
+
+    def _inject(self, name: str, fn: Callable[..., Any], injected: dict[str, Any]) -> None:
+        self._namespace[name] = fn
+        self._registered_tools.add(name)
+        injected[name] = fn
 
     def clear_tools(self) -> None:
         """Remove previously registered MCP tools from namespace."""
