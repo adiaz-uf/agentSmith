@@ -12,14 +12,37 @@ from agent_smith.mcp_client.client import MCPClient
 from agent_smith.mcp_client.exceptions import MCPPromptError, MCPResourceError
 
 __all__ = [
+    "DEFAULT_MAX_OUTPUT_CHARS",
     "MCPContextBridge",
     "read_resource_content",
     "render_prompt",
+    "truncate_output",
 ]
 
+# Mirrors SandboxConfig.max_tool_output_chars; mcp_client stays independent of core.
+DEFAULT_MAX_OUTPUT_CHARS = 20_000
 
-def read_resource_content(client: MCPClient, uri: str) -> str:
-    """Read resource by URI and return its text content."""
+
+def truncate_output(text: str, limit: int = DEFAULT_MAX_OUTPUT_CHARS) -> str:
+    """Keep the head (2/3) and tail (1/3) of over-long output, with an explicit notice.
+
+    The tail matters: test failures and tracebacks usually sit at the end.
+    """
+    if len(text) <= limit:
+        return text
+    head, tail = text[: limit * 2 // 3], text[len(text) - limit // 3 :]
+    notice = (
+        f"[output truncated: showing first {len(head)} and last {len(tail)} of {len(text)} "
+        f"characters ({text.count(chr(10)) + 1} lines); narrow the query, e.g. a line range, "
+        "a file pattern or a more specific argument]"
+    )
+    return f"{head}\n{notice}\n{tail}"
+
+
+def read_resource_content(
+    client: MCPClient, uri: str, max_chars: int = DEFAULT_MAX_OUTPUT_CHARS
+) -> str:
+    """Read resource by URI and return its text content, truncated to max_chars."""
     try:
         result = client.read_resource(uri)
     except Exception as exc:
@@ -31,7 +54,7 @@ def read_resource_content(client: MCPClient, uri: str) -> str:
             chunks.append(item.text)
         elif hasattr(item, "blob") and item.blob:
             chunks.append(_describe_blob(item.blob, getattr(item, "mimeType", None)))
-    return "\n".join(chunks)
+    return truncate_output("\n".join(chunks), max_chars)
 
 
 def _is_textual(mime: str | None) -> bool:
@@ -86,8 +109,11 @@ def render_prompt(
 class MCPContextBridge:
     """Ergonomic bridge to query and expose MCP resources and prompts."""
 
-    def __init__(self, client: MCPClient) -> None:
+    def __init__(
+        self, client: MCPClient, *, max_output_chars: int = DEFAULT_MAX_OUTPUT_CHARS
+    ) -> None:
         self._client = client
+        self._max_output_chars = max_output_chars
 
     def list_resources(self) -> list[Resource]:
         """List all resources exposed by the MCP server."""
@@ -98,7 +124,7 @@ class MCPContextBridge:
 
     def read_resource(self, uri: str) -> str:
         """Read a resource by URI and return its text content."""
-        return read_resource_content(self._client, uri)
+        return read_resource_content(self._client, uri, self._max_output_chars)
 
     def list_prompts(self) -> list[Prompt]:
         """List all prompt templates exposed by the MCP server."""
@@ -133,10 +159,10 @@ class MCPContextBridge:
         ``__self__`` back to the bridge. ponytail: the closures still hold the client in a
         cell, same as tool wrappers; real isolation is the sandbox's dunder blocking.
         """
-        return _helpers(self._client)
+        return _helpers(self._client, self._max_output_chars)
 
 
-def _helpers(client: MCPClient) -> dict[str, Callable[..., Any]]:
+def _helpers(client: MCPClient, max_chars: int) -> dict[str, Callable[..., Any]]:
 
     def list_resources() -> list[dict[str, Any]]:
         """List resources as {uri, name, description} dicts."""
@@ -147,7 +173,7 @@ def _helpers(client: MCPClient) -> dict[str, Callable[..., Any]]:
 
     def read_resource(uri: str) -> str:
         """Read a resource by URI and return its text content."""
-        return read_resource_content(client, uri)
+        return read_resource_content(client, uri, max_chars)
 
     def list_prompts() -> list[dict[str, Any]]:
         """List prompt templates as {name, description, arguments} dicts."""

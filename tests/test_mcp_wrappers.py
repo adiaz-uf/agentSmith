@@ -18,7 +18,11 @@ from agent_smith.mcp_client import (
     discover_tools,
     sanitize_identifier,
 )
-from agent_smith.mcp_client.exceptions import MCPToolCallError
+from agent_smith.mcp_client.exceptions import (
+    MCPServerCrashedError,
+    MCPTimeoutError,
+    MCPToolCallError,
+)
 
 SERVER_A_CODE = """
 from mcp.server.mcpserver import MCPServer
@@ -301,9 +305,35 @@ class TestEdgeCases:
         error = CallToolResult(content=[TextContent(type="text", text="boom")], is_error=True)
         client = FakeClient([], result=error)
         wrapper = create_tool_wrapper(client, _tool("t"), unwrap_text=True)  # type: ignore[arg-type]
-        with pytest.raises(MCPToolCallError, match="boom"):
+        with pytest.raises(MCPToolCallError, match="^t failed: boom$"):
             wrapper()
         assert create_tool_wrapper(client, _tool("t"))().is_error  # type: ignore[arg-type]
+
+    def test_client_exception_raises_tool_error_in_unwrap_mode(self):
+        class FailingClient(FakeClient):
+            exc: Exception = MCPTimeoutError("timed out after 30s")
+
+            def call_tool(self, name: str, arguments: dict[str, Any]) -> CallToolResult:
+                raise self.exc
+
+        client = FailingClient([])
+        wrapper = create_tool_wrapper(client, _tool("t"), unwrap_text=True)  # type: ignore[arg-type]
+        with pytest.raises(MCPToolCallError, match="^t failed: timed out after 30s$"):
+            wrapper()
+        client.exc = MCPServerCrashedError("EOF")
+        with pytest.raises(MCPToolCallError, match="tool server is unavailable"):
+            wrapper()
+        with pytest.raises(MCPServerCrashedError):
+            create_tool_wrapper(client, _tool("t"))()  # type: ignore[arg-type]
+
+    def test_long_output_keeps_head_and_tail(self):
+        text = "\n".join(f"line {i}" for i in range(1000)) + "\nFAILED test_x"
+        long = CallToolResult(content=[TextContent(type="text", text=text)])
+        client = FakeClient([_tool("t")], result=long)
+        registry = ToolRegistry(client=client, unwrap_text=True, max_output_chars=300)  # type: ignore[arg-type]
+        out = registry.namespace["t"]()
+        assert out.startswith("line 0\n") and out.endswith("FAILED test_x")
+        assert f"of {len(text)} characters (1001 lines); narrow the query" in out
 
     def test_registry_renames_tools_shadowing_final_answer_or_builtins(self):
         def final_answer(x: Any) -> Any:

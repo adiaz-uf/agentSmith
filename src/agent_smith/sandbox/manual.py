@@ -169,6 +169,8 @@ Write executable Python code in each step to solve the problem.
 ## Security & Constraints
 - **Execution Timeout**: {cfg.max_execution_time_seconds} seconds per step.
 - **Memory Limit**: {cfg.max_memory_mb} MB.
+- **Tool Output Limit**: {cfg.max_tool_output_chars} characters per tool/resource call; longer output keeps its head and tail around an `[output truncated: ...]` notice.
+- **Tool Errors**: a failing tool raises `MCPToolCallError` with the reason; wrap calls in `try/except Exception` to recover.
 - **Allowed Imports**: {allowed_imports}
 - **Allowed Directories**: {allowed_dirs}
 - **Network**: Strict isolation (no inbound or outbound connections).
