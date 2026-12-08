@@ -60,7 +60,8 @@ def _schema_params(tool: Tool) -> list[tuple[str, str, Mapping[str, Any], bool]]
 
     params: list[tuple[str, str, Mapping[str, Any], bool]] = []
     taken: set[str] = set()
-    for prop in sorted(properties, key=lambda p: (p not in required_set, p)):
+    # sorted() is stable: required first, schema order otherwise (positional args depend on it).
+    for prop in sorted(properties, key=lambda p: p not in required_set):
         py_name = _unique(sanitize_identifier(prop), taken)
         taken.add(py_name)
         params.append((py_name, prop, properties[prop] or {}, prop in required_set))
@@ -135,12 +136,15 @@ def discover_tools(
 ) -> dict[str, Callable[..., Any]]:
     """Discover all tools from the MCP server and return callable wrappers.
 
-    Tools whose sanitized names collide get underscores appended (``a.b`` / ``a_b`` -> ``a_b_``).
+    Names that are already valid identifiers win; sanitized names that collide get
+    underscores appended (``a_b`` / ``a.b`` -> ``a_b`` / ``a_b_``), regardless of listing order.
     """
     wrappers: dict[str, Callable[..., Any]] = {}
-    for t in client.list_tools():
+    for t in sorted(client.list_tools(), key=lambda t: sanitize_identifier(t.name) != t.name):
         name = _unique(sanitize_identifier(t.name), set(wrappers))
-        wrappers[name] = create_tool_wrapper(client, t, unwrap_text=unwrap_text)
+        wrapper = create_tool_wrapper(client, t, unwrap_text=unwrap_text)
+        wrapper.__name__ = name
+        wrappers[name] = wrapper
     return wrappers
 
 
@@ -173,15 +177,18 @@ class ToolRegistry:
 
         Discovery runs first, so a failing server leaves the current tools in place.
         Tools that would shadow a non-MCP namespace entry (e.g. ``final_answer``) or a
-        Python builtin are skipped with a warning.
+        Python builtin are renamed with a trailing ``_`` instead of being dropped.
         """
         new_tools = discover_tools(client, unwrap_text=self._unwrap_text)
         self.clear_tools()
         injected: dict[str, Callable[..., Any]] = {}
         for name, wrapper in new_tools.items():
             if name in self._namespace or hasattr(builtins, name):
-                logger.warning("Skipping MCP tool %r: name is reserved in the sandbox", name)
-                continue
+                new = name
+                while new in self._namespace or new in new_tools or hasattr(builtins, new):
+                    new = f"{new}_"
+                logger.warning("MCP tool %r shadows a sandbox name; exposed as %r", name, new)
+                name = wrapper.__name__ = new
             self._namespace[name] = wrapper
             self._registered_tools.add(name)
             injected[name] = wrapper
