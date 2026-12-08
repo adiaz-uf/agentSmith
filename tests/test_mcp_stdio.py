@@ -156,10 +156,13 @@ class TestPagination:
         seen: list[str | None] = []
 
         class FakeSession:
+            def __init__(self) -> None:
+                self.pages = pages
+
             async def list_tools(self, *, params=None):
                 cursor = params.cursor if params else None
                 seen.append(cursor)
-                return pages[cursor]
+                return self.pages[cursor]
 
         class FakePortal:
             def call(self, func):
@@ -169,6 +172,14 @@ class TestPagination:
         client._session = FakeSession()  # type: ignore[assignment]
         client._portal = FakePortal()  # type: ignore[assignment]
         return client, seen
+
+    def test_repeating_cursor_stops_pagination(self):
+        client, seen = self._paged_client()
+        client._session.pages["p2"] = ListToolsResult(  # type: ignore[union-attr]
+            tools=[Tool(name="b", inputSchema={})], next_cursor="p2"
+        )
+        assert [t.name for t in client.list_tools()] == ["a", "b"]
+        assert seen == [None, "p2"]
 
     def test_list_tools_follows_next_cursor(self):
         client, seen = self._paged_client()

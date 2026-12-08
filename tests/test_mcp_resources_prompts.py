@@ -74,14 +74,23 @@ class TestMCPResources:
     def test_read_binary_resource(self, context_server_path: Path):
         with MCPClient.from_stdio([sys.executable, str(context_server_path)]) as client:
             content = read_resource_content(client, "binary://logo")
-            assert "SmithLogoPNG" in content
+            assert content.startswith("[binary resource:") and "12 bytes" in content
+            assert "SmithLogoPNG" not in content
+
+    def test_helpers_do_not_expose_bridge_or_client_attribute(self, context_server_path: Path):
+        with MCPClient.from_stdio([sys.executable, str(context_server_path)]) as client:
+            bridge = MCPContextBridge(client)
+            assert not hasattr(bridge, "client")
+            for fn in bridge.namespace_functions().values():
+                assert not hasattr(fn, "__self__")
 
     def test_read_resource_is_truncated_explicitly(self, context_server_path: Path):
         with MCPClient.from_stdio([sys.executable, str(context_server_path)]) as client:
             text = MCPContextBridge(client, max_output_chars=10).read_resource(
                 "docs://architecture"
             )
-            assert text == "Microkerne\n[output truncated: showing 10 of 51 characters]"
+            assert text.startswith("Microk\n[output truncated: showing first 6 and last 3 of 51")
+            assert text.endswith("]\non.")
 
     def test_read_nonexistent_resource_raises(self, context_server_path: Path):
         with (
@@ -145,16 +154,18 @@ class TestNamespaceExposure:
             registry = ToolRegistry(namespace=ns, expose_context=True)
             registry.sync_tools(client)
 
-            assert {"echo", "read_resource", "list_resources", "list_prompts"} <= ns.keys()
+            assert {"echo", "read_resource", "read_resource_", "list_resources"} <= ns.keys()
             # Pre-existing names are never overwritten.
             assert ns["get_prompt"] == "user-defined" and "get_prompt" not in registry
 
-            # The helper wins over the server's same-named tool.
+            # The helper keeps its name; the server's same-named tool is renamed, not dropped.
             exec("doc = read_resource('docs://architecture')", ns)  # noqa: S102
             assert "Microkernel" in ns["doc"]
+            assert ns["read_resource_"].__name__ == "read_resource_"
+            assert ns["read_resource_"]("x").content[0].text == "shadowing tool"
 
             registry.clear_tools()
-            assert "echo" not in ns and "read_resource" not in ns
+            assert not {"echo", "read_resource", "read_resource_"} & ns.keys()
             assert "final_answer" in ns and ns["get_prompt"] == "user-defined"
 
 

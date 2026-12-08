@@ -222,6 +222,10 @@ def write_solution_json(
 # -----------------------------------------------------------------------------
 
 
+# MBPP has a 6k-token *cumulative* input budget (subject VI.1.1): keep tool output tiny there.
+TOOL_OUTPUT_CHARS_BY_BENCHMARK: dict[str, int] = {"mbpp": 2_000, "swebench": 20_000}
+
+
 class SandboxConfig(BaseModel):
     """Configuration for the secure code execution sandbox."""
 
@@ -251,6 +255,12 @@ class SandboxConfig(BaseModel):
         description="Max characters of MCP tool/resource output returned to the agent; "
         "longer output is truncated with an explicit notice.",
     )
+
+    @classmethod
+    def for_benchmark(cls, benchmark: str, **overrides: Any) -> SandboxConfig:
+        """Defaults tuned per benchmark (currently the tool output limit)."""
+        overrides.setdefault("max_tool_output_chars", TOOL_OUTPUT_CHARS_BY_BENCHMARK[benchmark])
+        return cls(**overrides)
 
     @classmethod
     def from_file(cls, path: Path | str) -> SandboxConfig:

@@ -13,7 +13,7 @@ from typing import Any
 from mcp.types import Tool
 
 from agent_smith.mcp_client.client import MCPClient
-from agent_smith.mcp_client.exceptions import MCPError
+from agent_smith.mcp_client.exceptions import MCPError, MCPServerCrashedError, MCPToolCallError
 from agent_smith.mcp_client.resources_prompts import (
     DEFAULT_MAX_OUTPUT_CHARS,
     MCPContextBridge,
@@ -66,11 +66,18 @@ def _schema_params(tool: Tool) -> list[tuple[str, str, Mapping[str, Any], bool]]
 
     params: list[tuple[str, str, Mapping[str, Any], bool]] = []
     taken: set[str] = set()
-    for prop in sorted(properties, key=lambda p: (p not in required_set, p)):
+    # sorted() is stable: required first, schema order otherwise (positional args depend on it).
+    for prop in sorted(properties, key=lambda p: p not in required_set):
         py_name = _unique(sanitize_identifier(prop), taken)
         taken.add(py_name)
         params.append((py_name, prop, properties[prop] or {}, prop in required_set))
     return params
+
+
+def _annotation(meta: Mapping[str, Any], *, nullable: bool) -> Any:
+    """Python type for a schema property; optional params without a default are ``T | None``."""
+    t = JSON_SCHEMA_TYPE_MAP.get(str(meta.get("type", "any")).lower(), Any)
+    return t | None if nullable and t is not Any else t
 
 
 def create_tool_signature(tool: Tool) -> inspect.Signature:
@@ -81,7 +88,7 @@ def create_tool_signature(tool: Tool) -> inspect.Signature:
                 name=py_name,
                 kind=inspect.Parameter.POSITIONAL_OR_KEYWORD,
                 default=inspect.Parameter.empty if required else meta.get("default", None),
-                annotation=JSON_SCHEMA_TYPE_MAP.get(str(meta.get("type", "any")).lower(), Any),
+                annotation=_annotation(meta, nullable=not required and "default" not in meta),
             )
             for py_name, _, meta, required in _schema_params(tool)
         ]
@@ -95,7 +102,12 @@ def create_tool_wrapper(
     unwrap_text: bool = False,
     max_output_chars: int = DEFAULT_MAX_OUTPUT_CHARS,
 ) -> Callable[..., Any]:
-    """Create a callable Python function that delegates to client.call_tool()."""
+    """Create a callable Python function that delegates to client.call_tool().
+
+    With ``unwrap_text`` (sandbox mode) the text output is returned, truncated to
+    ``max_output_chars``, and every failure raises ``MCPToolCallError`` so LLM code can
+    ``try/except`` it; the sandbox turns uncaught ones into the observation.
+    """
     sig = create_tool_signature(tool)
     name_map = {py_name: server_name for py_name, server_name, _, _ in _schema_params(tool)}
 
@@ -112,15 +124,21 @@ def create_tool_wrapper(
         except MCPError as exc:
             if not unwrap_text:
                 raise
-            # Sandbox mode: failures are observations for the LLM, never crashes.
-            return truncate_output(f"Error: tool '{tool.name}' failed: {exc}", max_output_chars)
+            reason = (
+                "the tool server is unavailable" if isinstance(exc, MCPServerCrashedError) else exc
+            )
+            raise MCPToolCallError(
+                truncate_output(f"{tool.name} failed: {reason}", max_output_chars)
+            ) from exc
 
         if not unwrap_text:
             return result
 
         text = "\n".join(item.text for item in result.content or [] if hasattr(item, "text"))
         if result.is_error:
-            text = f"Error: tool '{tool.name}' failed: {text or 'Unknown error'}"
+            raise MCPToolCallError(
+                truncate_output(f"{tool.name} failed: {text or 'unknown error'}", max_output_chars)
+            )
         return truncate_output(text, max_output_chars) if text else result
 
     wrapper.__name__ = sanitize_identifier(tool.name)
@@ -139,21 +157,27 @@ def discover_tools(
 ) -> dict[str, Callable[..., Any]]:
     """Discover all tools from the MCP server and return callable wrappers.
 
-    Tools whose sanitized names collide get underscores appended (``a.b`` / ``a_b`` -> ``a_b_``).
+    Names that are already valid identifiers win; sanitized names that collide get
+    underscores appended (``a_b`` / ``a.b`` -> ``a_b`` / ``a_b_``), regardless of listing order.
     """
-    return {
-        name: create_tool_wrapper(
+    wrappers: dict[str, Callable[..., Any]] = {}
+    for name, t in tool_namespace_names(client.list_tools()):
+        wrapper = create_tool_wrapper(
             client, t, unwrap_text=unwrap_text, max_output_chars=max_output_chars
         )
-        for name, t in tool_namespace_names(client.list_tools())
-    }
+        wrapper.__name__ = name
+        wrappers[name] = wrapper
+    return wrappers
 
 
 def tool_namespace_names(tools: Iterable[Tool]) -> list[tuple[str, Tool]]:
-    """Pair each tool with the unique Python name it gets in the sandbox namespace."""
+    """Pair each tool with the unique Python name it gets in the sandbox namespace.
+
+    Tools already named as valid identifiers are named first, so they keep their names.
+    """
     named: list[tuple[str, Tool]] = []
     taken: set[str] = set()
-    for t in tools:
+    for t in sorted(tools, key=lambda t: sanitize_identifier(t.name) != t.name):
         name = _unique(sanitize_identifier(t.name), taken)
         taken.add(name)
         named.append((name, t))
@@ -193,28 +217,43 @@ class ToolRegistry:
 
         Discovery runs first, so a failing server leaves the current tools in place.
         With ``expose_context`` the resource/prompt helpers (``read_resource``,
-        ``get_prompt``...) are injected too and win over same-named MCP tools.
-        Anything that would shadow a non-MCP namespace entry (e.g. ``final_answer``) or a
-        Python builtin is skipped with a warning.
+        ``get_prompt``...) are injected too; a helper that would shadow an existing
+        namespace entry is skipped. MCP tools are never dropped: one that would shadow a
+        namespace entry (e.g. ``final_answer``), a helper or a Python builtin is renamed
+        with a trailing ``_`` (its ``__name__`` follows, so the manual shows the real name).
         """
         new_tools = discover_tools(
             client, unwrap_text=self._unwrap_text, max_output_chars=self._max_output_chars
         )
         helpers: dict[str, Callable[..., Any]] = {}
         if self._expose_context:
-            helpers = MCPContextBridge(
-                client, max_output_chars=self._max_output_chars
-            ).namespace_functions()
+            bridge = MCPContextBridge(client, max_output_chars=self._max_output_chars)
+            helpers = bridge.namespace_functions()
         self.clear_tools()
         injected: dict[str, Callable[..., Any]] = {}
-        for name, wrapper in [*helpers.items(), *new_tools.items()]:
-            if name in self._namespace or hasattr(builtins, name):
-                logger.warning("Skipping MCP tool %r: name is reserved in the sandbox", name)
+
+        def taken(n: str) -> bool:
+            return n in self._namespace or hasattr(builtins, n)
+
+        for name, helper in helpers.items():
+            if taken(name):
+                logger.warning("Skipping helper %r: name is reserved in the sandbox", name)
                 continue
-            self._namespace[name] = wrapper
-            self._registered_tools.add(name)
-            injected[name] = wrapper
+            self._inject(name, helper, injected)
+        for name, wrapper in new_tools.items():
+            if taken(name):
+                new = name
+                while taken(new) or new in new_tools:
+                    new = f"{new}_"
+                logger.warning("MCP tool %r shadows a sandbox name; exposed as %r", name, new)
+                name = wrapper.__name__ = new
+            self._inject(name, wrapper, injected)
         return injected
+
+    def _inject(self, name: str, fn: Callable[..., Any], injected: dict[str, Any]) -> None:
+        self._namespace[name] = fn
+        self._registered_tools.add(name)
+        injected[name] = fn
 
     def clear_tools(self) -> None:
         """Remove previously registered MCP tools from namespace."""

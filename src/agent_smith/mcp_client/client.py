@@ -387,12 +387,13 @@ class MCPClient:
     async def list_tools_async(self) -> list[Tool]:
         self._ensure_connected()
         tools: list[Tool] = []
+        seen: set[str] = set()
         cursor: str | None = None
         while True:
             params = PaginatedRequestParams(cursor=cursor) if cursor else None
             result = await self._session.list_tools(params=params)
             tools.extend(result.tools)
-            cursor = result.next_cursor
+            cursor = _next_cursor(result.next_cursor, seen, "tools")
             if not cursor:
                 return tools
 
@@ -409,13 +410,14 @@ class MCPClient:
     def _list_all(self, method: Any, field: str) -> list[Any]:
         """Follow next_cursor so paginating servers return every item, not just page one."""
         items: list[Any] = []
+        seen: set[str] = set()
         cursor: str | None = None
         while True:
             params = PaginatedRequestParams(cursor=cursor) if cursor else None
             # portal.call() takes no kwargs, hence the partial.
             result = self._call(functools.partial(method, params=params))
             items.extend(getattr(result, field))
-            cursor = result.next_cursor
+            cursor = _next_cursor(result.next_cursor, seen, field)
             if not cursor:
                 return items
 
@@ -481,3 +483,22 @@ class MCPClient:
                 f"MCPClient(transport='stdio', command={self._params.command!r}, status={status!r})"
             )
         return f"MCPClient(transport='http', url={self._url!r}, status={status!r})"
+
+
+MAX_LIST_PAGES = 100
+
+
+def _next_cursor(cursor: str | None, seen: set[str], what: str) -> str | None:
+    """Return the cursor to follow, or None to stop on a repeated cursor or too many pages."""
+    if not cursor:
+        return None
+    if cursor in seen or len(seen) >= MAX_LIST_PAGES:
+        logger.warning(
+            "Stopping %s pagination after %d pages: %s",
+            what,
+            len(seen) + 1,
+            "cursor repeated" if cursor in seen else "page limit reached",
+        )
+        return None
+    seen.add(cursor)
+    return cursor
