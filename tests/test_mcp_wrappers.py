@@ -120,6 +120,11 @@ class TestSignatureGeneration:
         tool = Tool(name="ping", inputSchema={"type": "object"})
         assert len(create_tool_signature(tool).parameters) == 0
 
+    def test_optional_without_default_is_nullable(self):
+        props = {"a": {"type": "string"}, "b": {"type": "integer", "default": 3}}
+        sig = create_tool_signature(_tool("t", props))
+        assert str(sig) == "(a: str | None = None, b: int = 3)"
+
     def test_type_mappings(self):
         tool = Tool(
             name="types_tool",
@@ -133,6 +138,7 @@ class TestSignatureGeneration:
                     "tags": {"type": "array"},
                     "meta": {"type": "object"},
                 },
+                "required": ["text", "count", "score", "active", "tags", "meta"],
             },
         )
         sig = create_tool_signature(tool)
@@ -278,8 +284,18 @@ class TestEdgeCases:
         client = FakeClient([_tool("search.code"), _tool("search_code")])
         wrappers = discover_tools(client)  # type: ignore[arg-type]
         assert set(wrappers) == {"search_code", "search_code_"}
+        assert wrappers["search_code_"].__name__ == "search_code_"
+        wrappers["search_code"]()
         wrappers["search_code_"]()
-        assert client.calls == [("search_code", {})]
+        assert client.calls == [("search_code", {}), ("search.code", {})]
+
+    def test_signature_keeps_schema_order_for_positional_calls(self):
+        client = FakeClient([])
+        props = {"pattern": {"type": "string"}, "path": {"type": "string"}}
+        wrapper = create_tool_wrapper(client, _tool("grep", props, ["pattern", "path"]))  # type: ignore[arg-type]
+        assert list(inspect.signature(wrapper).parameters) == ["pattern", "path"]
+        wrapper("TODO", "src/")
+        assert client.calls == [("grep", {"pattern": "TODO", "path": "src/"})]
 
     def test_error_result_raises_in_unwrap_mode(self):
         error = CallToolResult(content=[TextContent(type="text", text="boom")], is_error=True)
@@ -289,7 +305,7 @@ class TestEdgeCases:
             wrapper()
         assert create_tool_wrapper(client, _tool("t"))().is_error  # type: ignore[arg-type]
 
-    def test_registry_does_not_overwrite_final_answer_or_builtins(self):
+    def test_registry_renames_tools_shadowing_final_answer_or_builtins(self):
         def final_answer(x: Any) -> Any:
             return x
 
@@ -298,7 +314,9 @@ class TestEdgeCases:
         registry = ToolRegistry(namespace=ns, client=client)  # type: ignore[arg-type]
         assert ns["final_answer"] is final_answer
         assert "print" not in ns
-        assert registry.registered_tools == {"add"}
+        assert registry.registered_tools == {"final_answer_", "print_", "add"}
+        ns["final_answer_"]()
+        assert client.calls == [("final_answer", {})]
 
         registry.clear_tools()
         assert ns == {"final_answer": final_answer}

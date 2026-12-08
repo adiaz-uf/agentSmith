@@ -10,7 +10,9 @@ from mcp.types import Tool
 
 from agent_smith.core.models import SandboxConfig
 from agent_smith.mcp_client import MCPClient
+from agent_smith.mcp_client.tool_wrappers import ToolRegistry
 from agent_smith.sandbox import (
+    estimate_tokens,
     format_tool_signature,
     format_tools_manual,
     generate_sandbox_manual,
@@ -124,7 +126,8 @@ class TestSandboxManualGeneration:
             assert "def multiply" not in manual_a
 
         with MCPClient.from_stdio([sys.executable, str(server_b_path)]) as client_b:
-            manual_b = generate_sandbox_manual(client=client_b)
+            injected = ToolRegistry(expose_context=True).sync_tools(client_b)
+            manual_b = generate_sandbox_manual(injected, client=client_b)
             assert "def multiply(x: int, y: int) -> Any:" in manual_b
             assert "def add" not in manual_b
             assert "def echo" not in manual_b
@@ -144,7 +147,8 @@ class TestSandboxManualGeneration:
             encoding="utf-8",
         )
         with MCPClient.from_stdio([sys.executable, str(server)]) as client:
-            manual = generate_sandbox_manual(client=client)
+            injected = ToolRegistry(expose_context=True).sync_tools(client)
+            manual = generate_sandbox_manual(injected, client=client)
         assert "### Available Prompts" in manual
         assert "`review(language)`: Review code." in manual
         assert "### Available Resources" not in manual
@@ -163,4 +167,78 @@ class TestManualMatchesNamespace:
         manual = format_tools_manual(tools)
         assert "def search_code() -> Any:" in manual
         assert "def search_code_() -> Any:" in manual
-        assert "def q(from_: str = None) -> Any:" in manual
+        assert "def q(from_: str | None = None) -> Any:" in manual
+
+    def test_manual_documents_only_what_registry_injected(self):
+        class FakeClient:
+            def list_tools(self) -> list[Tool]:
+                return [
+                    Tool(name=n, inputSchema={"type": "object"}) for n in ("final_answer", "print")
+                ]
+
+        client = FakeClient()
+        ns: dict = {"final_answer": lambda x: x}
+        injected = ToolRegistry(namespace=ns).sync_tools(client)  # type: ignore[arg-type]
+        manual = generate_sandbox_manual(injected, client=client)  # type: ignore[arg-type]
+        assert "def final_answer_() -> Any:" in manual
+        assert "def print_() -> Any:" in manual
+        assert "def final_answer()" not in manual and "def print()" not in manual
+        # Context helpers not injected -> not documented.
+        assert "read_resource" not in manual and "get_prompt" not in manual
+
+
+class TestRendering:
+    def test_hostile_description_is_escaped_and_indented(self):
+        tool = Tool(
+            name="t", description='Line one.\nLine """two"""', inputSchema={"type": "object"}
+        )
+        out = format_tool_signature(tool)
+        assert out == 'def t() -> Any:\n    """Line one.\n    Line \\"\\"\\"two\\"\\"\\""""'
+        compile(out, "<manual>", "exec")
+
+    def test_snapshot_fixed_tool_list(self):
+        tools = [
+            Tool(
+                name="grep",
+                description="Search files.",
+                inputSchema={
+                    "type": "object",
+                    "properties": {
+                        "pattern": {"type": "string"},
+                        "path": {"type": "string"},
+                        "max_count": {"type": "integer", "default": 50},
+                        "glob": {"type": "string"},
+                    },
+                    "required": ["pattern", "path"],
+                },
+            ),
+            Tool(
+                name="get_patch",
+                description="Return the repo diff.",
+                inputSchema={"type": "object"},
+            ),
+        ]
+        assert format_tools_manual(tools) == (
+            "def grep(pattern: str, path: str, max_count: int = 50, glob: str | None = None) -> Any:\n"
+            '    """Search files."""\n'
+            "\n"
+            "def get_patch() -> Any:\n"
+            '    """Return the repo diff."""'
+        )
+
+    def test_compact_mode_is_smaller_and_signature_only(self):
+        tools = [
+            Tool(name="ping", description="Ping.\nMore detail.", inputSchema={"type": "object"})
+        ]
+        full = generate_sandbox_manual(tools)
+        compact = generate_sandbox_manual(tools, compact=True)
+        assert "def ping() -> Any: ...  # Ping." in compact
+        assert "More detail" not in compact and "Execution Timeout" not in compact
+        assert estimate_tokens(compact) < estimate_tokens(full)
+
+    def test_benchmark_final_answer_usage_and_rules(self):
+        mbpp = generate_sandbox_manual(benchmark="mbpp")
+        swe = generate_sandbox_manual(benchmark="swebench")
+        assert "final_answer(code)" in mbpp and "get_patch()" not in mbpp
+        assert "final_answer(get_patch())" in swe
+        assert "persist between steps" in mbpp and "print()" in mbpp
