@@ -120,6 +120,11 @@ class TestSignatureGeneration:
         tool = Tool(name="ping", inputSchema={"type": "object"})
         assert len(create_tool_signature(tool).parameters) == 0
 
+    def test_optional_without_default_is_nullable(self):
+        props = {"a": {"type": "string"}, "b": {"type": "integer", "default": 3}}
+        sig = create_tool_signature(_tool("t", props))
+        assert str(sig) == "(a: str | None = None, b: int = 3)"
+
     def test_type_mappings(self):
         tool = Tool(
             name="types_tool",
@@ -133,6 +138,7 @@ class TestSignatureGeneration:
                     "tags": {"type": "array"},
                     "meta": {"type": "object"},
                 },
+                "required": ["text", "count", "score", "active", "tags", "meta"],
             },
         )
         sig = create_tool_signature(tool)

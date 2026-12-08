@@ -7,7 +7,7 @@ import inspect
 import keyword
 import logging
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from mcp.types import Tool
@@ -22,6 +22,7 @@ __all__ = [
     "create_tool_wrapper",
     "discover_tools",
     "sanitize_identifier",
+    "tool_namespace_names",
 ]
 
 logger = logging.getLogger(__name__)
@@ -69,6 +70,12 @@ def _schema_params(tool: Tool) -> list[tuple[str, str, Mapping[str, Any], bool]]
     return params
 
 
+def _annotation(meta: Mapping[str, Any], *, nullable: bool) -> Any:
+    """Python type for a schema property; optional params without a default are ``T | None``."""
+    t = JSON_SCHEMA_TYPE_MAP.get(str(meta.get("type", "any")).lower(), Any)
+    return t | None if nullable and t is not Any else t
+
+
 def create_tool_signature(tool: Tool) -> inspect.Signature:
     """Generate an inspect.Signature from a Tool's JSON input schema."""
     return inspect.Signature(
@@ -77,7 +84,7 @@ def create_tool_signature(tool: Tool) -> inspect.Signature:
                 name=py_name,
                 kind=inspect.Parameter.POSITIONAL_OR_KEYWORD,
                 default=inspect.Parameter.empty if required else meta.get("default", None),
-                annotation=JSON_SCHEMA_TYPE_MAP.get(str(meta.get("type", "any")).lower(), Any),
+                annotation=_annotation(meta, nullable=not required and "default" not in meta),
             )
             for py_name, _, meta, required in _schema_params(tool)
         ]
@@ -141,12 +148,25 @@ def discover_tools(
     underscores appended (``a_b`` / ``a.b`` -> ``a_b`` / ``a_b_``), regardless of listing order.
     """
     wrappers: dict[str, Callable[..., Any]] = {}
-    for t in sorted(client.list_tools(), key=lambda t: sanitize_identifier(t.name) != t.name):
-        name = _unique(sanitize_identifier(t.name), set(wrappers))
+    for name, t in tool_namespace_names(client.list_tools()):
         wrapper = create_tool_wrapper(client, t, unwrap_text=unwrap_text)
         wrapper.__name__ = name
         wrappers[name] = wrapper
     return wrappers
+
+
+def tool_namespace_names(tools: Iterable[Tool]) -> list[tuple[str, Tool]]:
+    """Pair each tool with the unique Python name it gets in the sandbox namespace.
+
+    Tools already named as valid identifiers are named first, so they keep their names.
+    """
+    named: list[tuple[str, Tool]] = []
+    taken: set[str] = set()
+    for t in sorted(tools, key=lambda t: sanitize_identifier(t.name) != t.name):
+        name = _unique(sanitize_identifier(t.name), taken)
+        taken.add(name)
+        named.append((name, t))
+    return named
 
 
 class ToolRegistry:
