@@ -33,7 +33,8 @@ def test_sandbox_expression_return_value() -> None:
 
 def test_sandbox_stderr_capture() -> None:
     """Test capturing output written to sys.stderr."""
-    with ProcessSandbox() as sandbox:
+    config = SandboxConfig(authorized_imports=["sys"])
+    with ProcessSandbox(config=config) as sandbox:
         res = sandbox.execute("import sys\nsys.stderr.write('Warning message\\n')")
         assert res.success is True
         assert res.stderr == "Warning message\n"
@@ -107,7 +108,8 @@ def test_sandbox_timeout_enforcement() -> None:
 
 def test_sandbox_crash_recovery() -> None:
     """Test that hard process exits (e.g. os._exit) are handled and recovered from."""
-    with ProcessSandbox() as sandbox:
+    config = SandboxConfig(authorized_imports=["os"])
+    with ProcessSandbox(config=config) as sandbox:
         with pytest.raises(SandboxCrashedError) as exc_info:
             sandbox.execute("import os\nos._exit(7)")
         assert isinstance(exc_info.value, SandboxError)
@@ -122,7 +124,8 @@ def test_sandbox_crash_recovery() -> None:
 
 def test_sandbox_system_exit_handling() -> None:
     """Test handling of sys.exit() calls without crashing host orchestrator."""
-    with ProcessSandbox() as sandbox:
+    config = SandboxConfig(authorized_imports=["sys"])
+    with ProcessSandbox(config=config) as sandbox:
         res = sandbox.execute("import sys\nsys.exit(42)")
         assert res.success is False
         assert res.terminated is True
@@ -151,7 +154,8 @@ def test_sandbox_worker_does_not_inherit_secrets(monkeypatch: pytest.MonkeyPatch
     """Host environment variables such as API keys must not reach the worker."""
     monkeypatch.setenv("OPENAI_API_KEY", "sk-super-secret")
     monkeypatch.setenv("AGENT_SMITH_TEST_TOKEN", "token-value")
-    with ProcessSandbox() as sandbox:
+    config = SandboxConfig(authorized_imports=["os"])
+    with ProcessSandbox(config=config) as sandbox:
         res = sandbox.execute(
             "import os\n"
             "[k for k in ('OPENAI_API_KEY', 'AGENT_SMITH_TEST_TOKEN') if k in os.environ]"
@@ -170,7 +174,8 @@ def test_build_sandbox_env_only_forwards_allowlisted_variables() -> None:
 
 def test_sandbox_user_writes_to_real_stdout_do_not_corrupt_ipc() -> None:
     """Writing directly to fd 1 / sys.__stdout__ must not break the IPC channel."""
-    with ProcessSandbox() as sandbox:
+    config = SandboxConfig(authorized_imports=["os", "sys"])
+    with ProcessSandbox(config=config) as sandbox:
         res = sandbox.execute(
             "import os, sys\nos.write(1, b'garbage\\n')\nsys.__stdout__.write('more\\n')\n"
             "sys.__stdout__.flush()\n'ok'"

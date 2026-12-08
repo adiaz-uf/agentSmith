@@ -12,11 +12,16 @@ import time
 import traceback
 from typing import Any, BinaryIO
 
+from agent_smith.core.models import DEFAULT_AUTHORIZED_IMPORTS
+from agent_smith.sandbox.imports import create_safe_import
 from agent_smith.sandbox.protocol import (
     ExecutionResult,
     decode_ipc_message,
     encode_ipc_message,
 )
+
+# Builtins entries that give access to the import machinery itself.
+_STRIPPED_BUILTINS = frozenset({"__loader__", "__spec__"})
 
 
 class SandboxWorker:
@@ -39,11 +44,23 @@ class SandboxWorker:
         ``__builtins__`` is a per-namespace *copy* of the builtins module dict, so
         user code doing ``del __builtins__['isinstance']`` neither breaks the
         worker's own code (json, traceback, run_loop) nor survives a reset.
+        ``__import__`` is replaced with an allowlist-enforcing import, and
+        ``__loader__`` / ``__spec__`` (the ``BuiltinImporter``) are dropped so
+        built-in modules cannot be loaded without going through it.
         """
+        authorized = self.config.get("authorized_imports", DEFAULT_AUTHORIZED_IMPORTS)
+
+        safe_builtins = {
+            name: value
+            for name, value in builtins.__dict__.items()
+            if name not in _STRIPPED_BUILTINS
+        }
+        safe_builtins["__import__"] = create_safe_import(authorized)
+
         return {
             "__name__": "__main__",
             "__doc__": None,
-            "__builtins__": dict(builtins.__dict__),
+            "__builtins__": safe_builtins,
         }
 
     def reset_namespace(self) -> None:

@@ -6,6 +6,7 @@ from agent_smith.sandbox.exceptions import (
     SandboxIPCError,
     SandboxTimeoutError,
 )
+from agent_smith.sandbox.imports import create_safe_import, is_import_allowed
 from agent_smith.sandbox.protocol import ExecutionResult
 from agent_smith.sandbox.runner import ProcessSandbox
 from agent_smith.sandbox.worker import SandboxWorker
@@ -18,4 +19,6 @@ __all__ = [
     "SandboxIPCError",
     "SandboxTimeoutError",
     "SandboxWorker",
+    "create_safe_import",
+    "is_import_allowed",
 ]
