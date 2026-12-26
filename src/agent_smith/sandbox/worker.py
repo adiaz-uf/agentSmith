@@ -121,6 +121,27 @@ def _safe_delattr(obj: Any, name: str) -> None:
     delattr(obj, name)
 
 
+class _FinalAnswerSignal(BaseException):
+    """Internal control-flow signal raised by ``final_answer()``.
+    Inherits from ``BaseException`` (not ``Exception``) so user code doing
+    ``try: final_answer(x) except Exception: pass`` cannot swallow it.
+    """
+
+    def __init__(self, answer: str) -> None:
+        super().__init__(answer)
+        self.answer = answer
+
+
+def _final_answer(answer: Any) -> Any:
+    """Submit the final answer and stop executing the current snippet."""
+    if answer is None:
+        raise ValueError("final_answer() requires a non-empty answer, got None")
+    text = str(answer)
+    if not text.strip():
+        raise ValueError("final_answer() requires a non-empty answer")
+    raise _FinalAnswerSignal(text)
+
+
 class SandboxWorker:
     """Worker maintaining state and executing code inside an isolated child process."""
 
@@ -162,6 +183,7 @@ class SandboxWorker:
             "__name__": "__main__",
             "__doc__": None,
             "__builtins__": safe_builtins,
+            "final_answer": _final_answer,
         }
 
     def reset_namespace(self) -> None:
@@ -180,6 +202,7 @@ class SandboxWorker:
 
         start_time = time.perf_counter()
         return_value_repr: str | None = None
+        final_answer_value: str | None = None
         error_msg: str | None = None
         error_type: str | None = None
         terminated = False
@@ -209,7 +232,8 @@ class SandboxWorker:
             else:
                 compiled = compile(code, filename="<sandbox>", mode="exec")
                 exec(compiled, self.namespace)  # noqa: S102 (exec is intentional: core mechanism of the sandbox)
-
+        except _FinalAnswerSignal as sig:
+            final_answer_value = sig.answer
         except SystemExit as exc:
             terminated = True
             error_type = "SystemExit"
@@ -235,6 +259,7 @@ class SandboxWorker:
             error_type=error_type,
             execution_time=elapsed,
             terminated=terminated,
+            final_answer=final_answer_value,
         )
 
     def _send(self, message: dict[str, Any]) -> None:
