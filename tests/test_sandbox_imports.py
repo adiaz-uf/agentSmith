@@ -275,3 +275,45 @@ def test_builtin_loader_not_reachable_through_builtin_modules() -> None:
         res = sandbox.execute("import itertools\nitertools.__loader__.load_module('posix')")
         assert res.success is False
         assert res.error_type == "AttributeError"
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "open('/etc/hosts').read()",
+        "exec('import os')",
+        "eval('1 + 1')",
+        "compile('1 + 1', '<test>', 'eval')",
+        "globals()",
+        "locals()",
+        "vars()",
+        "breakpoint()",
+    ],
+)
+def test_dangerous_builtins_are_stripped(code: str) -> None:
+    """Dangerous builtins such as open/exec/eval/compile/globals are not exposed."""
+    with ProcessSandbox() as sandbox:
+        res = sandbox.execute(code)
+        assert res.success is False
+        assert res.error_type == "NameError"
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "import json\njson.dumps.__globals__['__builtins__']['__import__']('os').getcwd()",
+        (
+            "[c for c in ().__class__.__base__.__subclasses__() "
+            "if c.__name__ == '_wrap_close'][0].__init__.__globals__['system']('echo PWNED')"
+        ),
+        "import json\ngetattr(json.dumps, '__globals__')",
+        "getattr((), '__class__')",
+    ],
+)
+def test_dunder_escape_routes_are_blocked(code: str) -> None:
+    """Regression tests for function __globals__, __subclasses__, and getattr escapes."""
+    with ProcessSandbox() as sandbox:
+        res = sandbox.execute(code)
+        assert res.success is False
+        assert res.error_type == "AttributeError"
+        assert "not allowed" in (res.error or "")

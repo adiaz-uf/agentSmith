@@ -20,8 +20,105 @@ from agent_smith.sandbox.protocol import (
     encode_ipc_message,
 )
 
-# Builtins entries that give access to the import machinery itself.
-_STRIPPED_BUILTINS = frozenset({"__loader__", "__spec__"})
+# Builtins entries that give access to the import machinery, raw I/O,
+# dynamic code execution, or namespace inspection.
+_STRIPPED_BUILTINS = frozenset(
+    {
+        "__loader__",
+        "__spec__",
+        "open",
+        "exec",
+        "eval",
+        "compile",
+        "breakpoint",
+        "input",
+        "globals",
+        "locals",
+        "vars",
+        "memoryview",
+        "help",
+        "exit",
+        "quit",
+        "license",
+        "credits",
+        "copyright",
+    }
+)
+
+# Attributes that allow escaping the sandbox via function globals, class
+# hierarchies, or interpreter frames.
+_BLOCKED_ATTRIBUTES = frozenset(
+    {
+        "__builtins__",
+        "__loader__",
+        "__spec__",
+        "__import__",
+        "__globals__",
+        "__closure__",
+        "__code__",
+        "__func__",
+        "__self__",
+        "__wrapped__",
+        "__dict__",
+        "__class__",
+        "__base__",
+        "__bases__",
+        "__mro__",
+        "__subclasses__",
+        "__getattribute__",
+        "__setattr__",
+        "__delattr__",
+        "__reduce__",
+        "__reduce_ex__",
+        "gi_frame",
+        "gi_code",
+        "cr_frame",
+        "cr_code",
+        "ag_frame",
+        "ag_code",
+        "f_globals",
+        "f_builtins",
+        "f_locals",
+        "f_back",
+        "f_code",
+        "tb_frame",
+    }
+)
+
+_MISSING = object()
+
+
+def _validate_ast(tree: ast.AST) -> None:
+    """Reject AST nodes accessing blocked dunder or frame attributes."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in _BLOCKED_ATTRIBUTES:
+            raise AttributeError(f"access to attribute '{node.attr}' is not allowed in the sandbox")
+
+
+def _safe_getattr(obj: Any, name: str, default: Any = _MISSING) -> Any:
+    if isinstance(name, str) and name in _BLOCKED_ATTRIBUTES:
+        raise AttributeError(f"access to attribute '{name}' is not allowed in the sandbox")
+    if default is _MISSING:
+        return getattr(obj, name)
+    return getattr(obj, name, default)
+
+
+def _safe_hasattr(obj: Any, name: str) -> bool:
+    if isinstance(name, str) and name in _BLOCKED_ATTRIBUTES:
+        return False
+    return hasattr(obj, name)
+
+
+def _safe_setattr(obj: Any, name: str, value: Any) -> None:
+    if isinstance(name, str) and name in _BLOCKED_ATTRIBUTES:
+        raise AttributeError(f"access to attribute '{name}' is not allowed in the sandbox")
+    setattr(obj, name, value)
+
+
+def _safe_delattr(obj: Any, name: str) -> None:
+    if isinstance(name, str) and name in _BLOCKED_ATTRIBUTES:
+        raise AttributeError(f"access to attribute '{name}' is not allowed in the sandbox")
+    delattr(obj, name)
 
 
 class SandboxWorker:
@@ -56,6 +153,10 @@ class SandboxWorker:
             if name not in _STRIPPED_BUILTINS
         }
         safe_builtins["__import__"] = create_safe_import(authorized)
+        safe_builtins["getattr"] = _safe_getattr
+        safe_builtins["hasattr"] = _safe_hasattr
+        safe_builtins["setattr"] = _safe_setattr
+        safe_builtins["delattr"] = _safe_delattr
 
         return {
             "__name__": "__main__",
@@ -85,6 +186,7 @@ class SandboxWorker:
 
         try:
             parsed = ast.parse(code)
+            _validate_ast(parsed)
             # If code ends with an expression (e.g. 2 + 2), evaluate it to capture its value (REPL style)
             if parsed.body and isinstance(parsed.body[-1], ast.Expr):
                 last_expr = parsed.body.pop()
