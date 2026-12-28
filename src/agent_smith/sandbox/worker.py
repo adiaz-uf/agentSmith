@@ -141,6 +141,23 @@ def _final_answer(answer: Any) -> Any:
         raise ValueError("final_answer() requires a non-empty answer")
     raise _FinalAnswerSignal(text)
 
+def _format_sandbox_traceback(exc: Exception) -> str:
+    """Format an exception traceback hiding internal sandbox worker frames."""
+    if isinstance(exc, SyntaxError):
+        return "".join(traceback.format_exception_only(type(exc), exc)).strip()
+
+    frames = traceback.extract_tb(exc.__traceback__)
+    sandbox_start = next(
+        (idx for idx, frame in enumerate(frames) if frame.filename == "<sandbox>"),
+        None,
+    )
+    relevant_frames = frames[sandbox_start:] if sandbox_start is not None else []
+    parts: list[str] = []
+    if relevant_frames:
+        parts.append("Traceback (most recent call last):\n")
+        parts.extend(traceback.format_list(relevant_frames))
+    parts.extend(traceback.format_exception_only(type(exc), exc))
+    return "".join(parts).strip()
 
 class SandboxWorker:
     """Worker maintaining state and executing code inside an isolated child process."""
@@ -234,18 +251,9 @@ class SandboxWorker:
                 exec(compiled, self.namespace)  # noqa: S102 (exec is intentional: core mechanism of the sandbox)
         except _FinalAnswerSignal as sig:
             final_answer_value = sig.answer
-        except SystemExit as exc:
-            terminated = True
-            error_type = "SystemExit"
-            error_msg = f"SystemExit({exc.code})"
-        except KeyboardInterrupt:
-            terminated = True
-            error_type = "KeyboardInterrupt"
-            error_msg = "Execution interrupted by KeyboardInterrupt"
-        except BaseException as exc:  # noqa: BLE001 (catch all runtime exceptions to return traceback to agent)
+        except Exception as exc: # noqa: BLE001 (capture user exceptions as observations)
             error_type = type(exc).__name__
-            tb_lines = traceback.format_exception(type(exc), exc, exc.__traceback__)
-            error_msg = "".join(tb_lines).strip()
+            error_msg = _format_sandbox_traceback(exc)
         finally:
             elapsed = time.perf_counter() - start_time
             sys.stdout = original_stdout
@@ -274,7 +282,7 @@ class SandboxWorker:
         while True:
             try:
                 payload = self.reader.readline()
-            except OSError:
+            except (OSError, KeyboardInterrupt):
                 break
             if not payload:
                 break
@@ -292,7 +300,25 @@ class SandboxWorker:
                 self.reset_namespace()
                 self._send({"status": "ok"})
             elif cmd == "execute":
-                result = self.execute_code(message.get("code", ""))
+                try:
+                    result = self.execute_code(message.get("code", ""))
+                except KeyboardInterrupt as exc:
+                    self._send(
+                        {
+                            "status": "signal",
+                            "exception": "KeyboardInterrupt",
+                            "message": str(exc),
+                        }
+                    )
+                    break
+                except SystemExit as exc:
+                    code_val = (
+                        exc.code
+                        if isinstance(exc.code, (int, str, type(None)))
+                        else str(exc.code)
+                    )
+                    self._send({"status": "signal", "exception": "SystemExit", "code": code_val})
+                    break
                 self._send({"status": "ok", "result": result.to_dict()})
                 if result.terminated:
                     break
