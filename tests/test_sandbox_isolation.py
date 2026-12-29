@@ -123,13 +123,13 @@ def test_sandbox_crash_recovery() -> None:
 
 
 def test_sandbox_system_exit_handling() -> None:
-    """Test handling of sys.exit() calls without crashing host orchestrator."""
+    """Test that sys.exit() propagates SystemExit cleanly instead of being swallowed."""
     config = SandboxConfig(authorized_imports=["sys"])
     with ProcessSandbox(config=config) as sandbox:
-        res = sandbox.execute("import sys\nsys.exit(42)")
-        assert res.success is False
-        assert res.terminated is True
-        assert res.error_type == "SystemExit"
+        with pytest.raises(SystemExit) as exc_info:
+            sandbox.execute("import sys\nsys.exit(42)")
+        assert exc_info.value.code == 42
+        assert sandbox.is_alive is False
 
 
 def test_sandbox_builtins_tampering_does_not_break_worker_or_survive_reset() -> None:

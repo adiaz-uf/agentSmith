@@ -141,6 +141,7 @@ def _final_answer(answer: Any) -> Any:
         raise ValueError("final_answer() requires a non-empty answer")
     raise _FinalAnswerSignal(text)
 
+
 def _format_sandbox_traceback(exc: Exception) -> str:
     """Format an exception traceback hiding internal sandbox worker frames."""
     if isinstance(exc, SyntaxError):
@@ -158,6 +159,7 @@ def _format_sandbox_traceback(exc: Exception) -> str:
         parts.extend(traceback.format_list(relevant_frames))
     parts.extend(traceback.format_exception_only(type(exc), exc))
     return "".join(parts).strip()
+
 
 class SandboxWorker:
     """Worker maintaining state and executing code inside an isolated child process."""
@@ -251,7 +253,7 @@ class SandboxWorker:
                 exec(compiled, self.namespace)  # noqa: S102 (exec is intentional: core mechanism of the sandbox)
         except _FinalAnswerSignal as sig:
             final_answer_value = sig.answer
-        except Exception as exc: # noqa: BLE001 (capture user exceptions as observations)
+        except Exception as exc:  # noqa: BLE001 (capture user exceptions as observations)
             error_type = type(exc).__name__
             error_msg = _format_sandbox_traceback(exc)
         finally:
@@ -313,9 +315,7 @@ class SandboxWorker:
                     break
                 except SystemExit as exc:
                     code_val = (
-                        exc.code
-                        if isinstance(exc.code, (int, str, type(None)))
-                        else str(exc.code)
+                        exc.code if isinstance(exc.code, (int, str, type(None))) else str(exc.code)
                     )
                     self._send({"status": "signal", "exception": "SystemExit", "code": code_val})
                     break
