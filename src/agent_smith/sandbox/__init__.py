@@ -8,6 +8,7 @@ from agent_smith.sandbox.exceptions import (
     SandboxIPCError,
     SandboxTimeoutError,
 )
+from agent_smith.sandbox.imports import create_safe_import, is_import_allowed
 from agent_smith.sandbox.manual import (
     estimate_tokens,
     format_function,
@@ -27,9 +28,11 @@ __all__ = [
     "SandboxIPCError",
     "SandboxTimeoutError",
     "SandboxWorker",
+    "create_safe_import",
     "estimate_tokens",
     "format_function",
     "format_tool_signature",
     "format_tools_manual",
     "generate_sandbox_manual",
+    "is_import_allowed",
 ]
