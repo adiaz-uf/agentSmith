@@ -36,5 +36,9 @@ packages = ["src/agent_smith", "src/agent_mbpp", "src/agent_swebench"]
 target-version = "py310"
 line-length = 100
 
+[tool.ruff.lint.per-file-ignores]
+# Runs untrusted candidate code on purpose (in an isolated child process).
+"mcp_tools_mbpp.py" = ["S102", "BLE001"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
