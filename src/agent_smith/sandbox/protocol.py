@@ -14,6 +14,7 @@ class ExecutionResult:
     stdout: str = ""
     stderr: str = ""
     return_value: str | None = None
+    final_answer: str | None = None
     error: str | None = None
     error_type: str | None = None
     execution_time: float = 0.0
@@ -35,6 +36,7 @@ class ExecutionResult:
             stdout=data.get("stdout", ""),
             stderr=data.get("stderr", ""),
             return_value=data.get("return_value"),
+            final_answer=data.get("final_answer"),
             error=data.get("error"),
             error_type=data.get("error_type"),
             execution_time=float(data.get("execution_time", 0.0)),
