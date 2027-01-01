@@ -219,6 +219,9 @@ class ProcessSandbox:
             response = self._recv(effective_timeout)
         except EOFError:
             self._raise_crashed()
+        except KeyboardInterrupt:
+            self._kill_worker()
+            raise
         elapsed = time.perf_counter() - start_time
 
         if response is None:
@@ -228,7 +231,13 @@ class ProcessSandbox:
                 timeout=effective_timeout,
                 elapsed=elapsed,
             )
-
+        if response.get("status") == "signal":
+            self._kill_worker()
+            exc_name = response.get("exception")
+            if exc_name == "KeyboardInterrupt":
+                raise KeyboardInterrupt(response.get("message", ""))
+            if exc_name == "SystemExit":
+                raise SystemExit(response.get("code"))
         result_data = response.get("result")
         if not isinstance(result_data, dict):
             self._kill_worker()
